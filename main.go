@@ -23,6 +23,7 @@ commands:
   move X Y           move the pointer
   click [BUTTON]     click a mouse button (1 left, 2 middle, 3 right)
   pause SECONDS      wait
+  proxy ADDR         serve the session unencrypted on a loopback address for a local viewer
 
 credentials come from VNC_USERNAME and VNC_PASSWORD
 `
@@ -53,13 +54,20 @@ var argCount = map[string]int{"capture": 1, "type": 1, "key": 1, "move": 2, "cli
 
 func run(server string, insecure bool, args []string) error {
 	addr := normalizeAddr(server)
-	c, err := dial(options{
+	o := options{
 		addr:     addr,
 		user:     os.Getenv("VNC_USERNAME"),
 		pass:     os.Getenv("VNC_PASSWORD"),
 		insecure: insecure,
 		check:    knownHostCheck(addr),
-	})
+	}
+	if args[0] == "proxy" {
+		if len(args) != 2 {
+			return errors.New("proxy needs a listen address, e.g. 127.0.0.1:5999")
+		}
+		return runProxy(o, args[1])
+	}
+	c, err := dial(o)
 	if err != nil {
 		return err
 	}

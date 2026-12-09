@@ -32,19 +32,31 @@ type options struct {
 }
 
 func dial(o options) (*client, error) {
+	c, err := dialSecure(o)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.initSession(); err != nil {
+		c.conn.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func dialSecure(o options) (*client, error) {
 	conn, err := net.DialTimeout("tcp", o.addr, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	c := &client{conn: conn}
-	if err := c.handshake(o); err != nil {
+	if err := c.authenticate(o); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
-func (c *client) handshake(o options) error {
+func (c *client) authenticate(o options) error {
 	br := bufio.NewReader(c.conn)
 	ver := make([]byte, 12)
 	if _, err := io.ReadFull(br, ver); err != nil {
@@ -98,6 +110,10 @@ func (c *client) handshake(o options) error {
 	if result != 0 {
 		return fmt.Errorf("authentication failed: %s", readReason(c.r))
 	}
+	return nil
+}
+
+func (c *client) initSession() error {
 	if _, err := c.w.Write([]byte{1}); err != nil {
 		return err
 	}
@@ -123,7 +139,7 @@ func (c *client) handshake(o options) error {
 	binary.Write(&msg, binary.BigEndian, uint16(2))
 	binary.Write(&msg, binary.BigEndian, int32(0))
 	binary.Write(&msg, binary.BigEndian, int32(-223))
-	_, err = c.w.Write(msg.Bytes())
+	_, err := c.w.Write(msg.Bytes())
 	return err
 }
 
@@ -155,21 +171,47 @@ func (c *client) requestUpdate(incremental bool) error {
 }
 
 func (c *client) capture() (*image.RGBA, error) {
-	if err := c.requestUpdate(false); err != nil {
+	if err := c.fullUpdate(); err != nil {
 		return nil, err
 	}
-	for {
+	for range 10 {
+		if err := c.requestUpdate(true); err != nil {
+			return nil, err
+		}
+		c.conn.SetReadDeadline(time.Now().Add(700 * time.Millisecond))
 		resized, err := c.readMessage()
+		c.conn.SetReadDeadline(time.Time{})
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			break
+		}
 		if err != nil {
 			return nil, err
 		}
 		if resized {
-			if err := c.requestUpdate(false); err != nil {
+			if err := c.fullUpdate(); err != nil {
 				return nil, err
 			}
-			continue
 		}
-		return c.fb, nil
+	}
+	return c.fb, nil
+}
+
+func (c *client) fullUpdate() error {
+	if err := c.requestUpdate(false); err != nil {
+		return err
+	}
+	for {
+		resized, err := c.readMessage()
+		if err != nil {
+			return err
+		}
+		if !resized {
+			return nil
+		}
+		if err := c.requestUpdate(false); err != nil {
+			return err
+		}
 	}
 }
 
